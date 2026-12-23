@@ -3,6 +3,7 @@ import type { AsyncCompactionAdapter } from "./adapter";
 import { InvalidationReason } from "./constants";
 import { applyReadyCompaction, confirmBoundaryCompaction, handOffReadyJob, proposeBoundaryCompaction, recordApplyError, startAsyncJob } from "./job";
 import type { StartAsyncJobOutcome } from "./job";
+import type { createLocalMetrics } from "./local-metrics";
 import { createRuntimeState, getStatusKey, markStale } from "./runtime-state";
 import type { AsyncCompactionMarker, JobCorrelation, RuntimeState } from "./types";
 import { getAsyncCompactionMarker } from "./utils";
@@ -25,6 +26,7 @@ export interface RegisterAsyncCompactionOptions {
 }
 
 export interface AsyncCompactionCoreDependencies {
+	readonly metrics?: ReturnType<typeof createLocalMetrics>;
 	readonly onCommitted?: (ctx: ExtensionContext, source: "boundary" | "session" | "native", entryId: string) => void;
 	readonly applyReadyCompaction: typeof applyReadyCompaction;
 	readonly proposeBoundaryCompaction: typeof proposeBoundaryCompaction;
@@ -111,6 +113,16 @@ export function registerAsyncCompaction<TPrepared, TResult>(
 	validateAdapterRegistration(pi, jobAdapter);
 	const deps = { ...defaultCoreDependencies, ...injectedDeps };
 	const state = createRuntimeState(adapter.id, adapter.label, options.onLifecycleEvent);
+	const { metrics } = deps;
+	if (metrics) {
+		// The ready transition still owns the result. Keep usage out of public lifecycle events.
+		state.lifecycleObserver = event => {
+			metrics.onLifecycleEvent(event, state.ready);
+			options.onLifecycleEvent?.(event);
+		};
+		pi.on("context_with_system", metrics.onContext);
+		pi.on("agent_end", metrics.resetTurn);
+	}
 
 	const completeHandOff = (ctx: ExtensionContext): void => {
 		state.lastHandedOff = undefined;
@@ -129,11 +141,13 @@ export function registerAsyncCompaction<TPrepared, TResult>(
 		deps.onCommitted?.(ctx, "boundary", entry.id);
 	};
 
-	pi.on("turn_start", (_event, ctx) => {
+	pi.on("turn_start", (event, ctx) => {
 		resolveBoundaryProposal(ctx);
+		metrics?.startTurn(event.turnIndex);
 	});
 
 	pi.on("turn_end", (event, ctx) => {
+		metrics?.endTurn(event, ctx);
 		resolveBoundaryProposal(ctx);
 		const draft = deps.proposeBoundaryCompaction(ctx, state, {
 			outcome: event.outcome,
@@ -167,6 +181,7 @@ export function registerAsyncCompaction<TPrepared, TResult>(
 	});
 
 	pi.on("session_tree", (_event, ctx) => {
+		metrics?.resetTurn();
 		invalidateActiveJob(ctx, state, InvalidationReason.SNAPSHOT_LEAF_MISSING);
 	});
 
@@ -188,6 +203,7 @@ export function registerAsyncCompaction<TPrepared, TResult>(
 		}
 
 		handOffReadyJob(state, ready);
+		metrics?.onSessionProposal(ctx, ready, event);
 		clearCliStatus(ctx, state);
 		collapseCompactionRender(ctx);
 		return { compaction: ready.result };
@@ -198,26 +214,28 @@ export function registerAsyncCompaction<TPrepared, TResult>(
 		const leaf = ctx.sessionManager.getLeafEntry();
 		const entry = leaf?.type === "compaction" && leaf.summary === event.compactionEntry.summary
 			? leaf : event.compactionEntry;
-		if (!event.fromExtension) {
-			deps.onCommitted?.(ctx, "native", entry.id);
+		const marker = event.fromExtension ? getAsyncCompactionMarker(entry.details) : undefined;
+		if (marker?.adapterId === state.adapterId && matchesJobCorrelation(state.lastHandedOff, getJobCorrelation(marker))) {
+			completeHandOff(ctx);
+			deps.onCommitted?.(ctx, "session", entry.id);
 			return;
 		}
-		const marker = getAsyncCompactionMarker(entry.details);
-		if (!marker || marker.adapterId !== state.adapterId) return;
-
-		const correlation = getJobCorrelation(marker);
-		if (!matchesJobCorrelation(state.lastHandedOff, correlation)) return;
-		completeHandOff(ctx);
-		deps.onCommitted?.(ctx, "session", entry.id);
+		metrics?.onOtherSessionResult(ctx, event, entry.id);
+		if (!event.fromExtension) deps.onCommitted?.(ctx, "native", entry.id);
 	});
 
-	pi.on("session_compact_failed", (event) => {
+	pi.on("session_compact_failed", (event, ctx) => {
+		if (!event.fromExtension) {
+			metrics?.onOtherSessionResult(ctx, event);
+			return;
+		}
 		const correlation = state.lastHandedOff;
-		if (!event.fromExtension || !correlation) return;
+		if (!correlation) return;
 		recordApplyError(state, correlation, new Error(event.errorMessage ?? "compaction aborted"));
 	});
 
 	pi.on("session_shutdown", (_event, ctx) => {
+		metrics?.endSession();
 		markStale(state, InvalidationReason.CANCELLED);
 		clearCliStatus(ctx, state);
 	});

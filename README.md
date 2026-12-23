@@ -181,7 +181,9 @@ PI_ASYNC_PREFIX_COMPACTION_STRATEGY=handoff pi
 
 Set `PI_ASYNC_PREFIX_COMPACTION_STRATEGY=handoff` before starting Pi. Unset it or use `pi` to return to the default. Unknown values select `pi`. The extension reads the strategy once when it loads.
 
-The handoff prompt asks the model to rewrite the current task state, not accumulate a history. It prioritizes the user's objective and permissions, verified work, unresolved issues, decisions and next steps. About 4,000 tokens is a target, not a limit. Important details can take more space. The extension rejects incomplete responses rather than truncating them.
+The handoff prompt asks the model to rewrite the current task state, not accumulate a history. It prioritizes the user's objective and permissions, verified work, unresolved issues, decisions and next steps. It asks the model to distinguish reported results from direct observations and to preserve exact errors, artifact references and findings even if temporary logs expire. For long tool results, the summarizer sees the beginning and end instead of just the beginning. Evidence in the omitted middle can still be lost.
+
+About 4,000 tokens is a target, not a limit. Important details can take more space. The extension rejects incomplete responses rather than truncating them.
 
 The extension keeps file metadata in the checkpoint but does not append automatic file lists to the handoff. The model can still mention relevant paths. The recent conversation stays verbatim. Normal Pi fallback can still generate file lists. A [small paired benchmark](ASYNC_COMPACTION_DESIGN.md#handoff-benchmark) checked repeated compactions on synthetic tasks. It does not establish quality on other models or long production sessions.
 
@@ -189,8 +191,22 @@ The extension keeps file metadata in the checkpoint but does not append automati
 
 For the built-in extension, set `PI_ASYNC_PREFIX_COMPACTION_DIAGNOSTICS_DIR` to an existing **absolute path** to a private local directory. Leave it unset to disable logging (default). Each registration writes one new `async-compaction-<uuid>.jsonl` file on the first event (mode `0600`, up to 1 MiB). Remove old files yourself. A write failure disables logging for that registration, not compaction.
 
-Each line reports local timing and strategy. `ready` measures generation; `handed_off` includes time spent ready. Only `committed` confirms persistence. Its source is `boundary`, `session` (our async result), or `native` (including manual Pi compactions). Compare `sync_fallback` invalidations separately from native commits. Commit records include summary sizes, estimated message tokens before and after the cut, and provider input/output counts when available. These estimates are not billing data. Logging adds synchronous local writes and two message projections per commit. It excludes text, file names, credentials and raw errors.
+Each line reports local timing and the configured `strategy`. A `job` number is local to that file. The log excludes conversation text, file names, credentials and raw errors.
 
+| Event | What it establishes |
+|---|---|
+| `started` → `ready` | Background generation finished at `ready`, even if the result is later discarded. |
+| `handed_off` | Pi received a proposal. `readyWaitMs` measures how long it waited. |
+| `session_unconfirmed` | Pi did not confirm our session proposal before a competing result, cancellation, new job or shutdown. `wastedWork: possible` does not prove failure. |
+| `failed`, `invalidated` | `wastedWork` is `possible` or `confirmed`, not a cost. A `sync_fallback` invalidation does not establish that native compaction succeeded. |
+| `committed` | A persisted checkpoint, with source `boundary`, `session` (our async result), or `native` (including manual Pi compactions). Includes summary sizes and estimated message tokens before and after the cut. |
+| `checkpoint_context` | Pi exposed a matching checkpoint at `context_with_system` and completed a later assistant turn. `checkpointStrategy` identifies the checkpoint when known. A resumed checkpoint can lack a local job number. |
+
+When available, records include `inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens` and `providerCost` (only a total Pi marks as provider-reported). Missing means unknown. Pi can substitute zero for unavailable token counts. Diagnostics omit zero counts rather than assuming the provider measured zero. An explicitly reported zero cost is retained.
+
+Count `usageScope: generation` once at async readiness or native commit. **Exclude `generation_copy`** at async commit. `downstream` covers the assistant response to the observed request, not just the checkpoint. It excludes separately recorded tool usage and other usage entries.
+
+Pi provides no attempt ID for failures, so diagnostics cannot reliably distinguish identical failure notifications across retries. These observations do not prove provider transmission, attention or a cache hit on the summary. Later extensions can still change the request. Failed attempts, internal retries and turns without a checkpoint may have no usage record. Compare [cost per verified outcome](ASYNC_COMPACTION_DESIGN.md#when-does-early-compaction-pay-off), not just token estimates. Logging adds synchronous local writes and two message projections per commit. When a checkpoint is present, diagnostics also walk the branch at request time and at turn completion.
 
 Package authors using `pi-async-compaction/core` can measure lifecycle behavior without enabling a telemetry service. Pass an observer when registering the adapter:
 

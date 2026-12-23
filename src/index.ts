@@ -15,7 +15,7 @@ export default function asyncPrefixCompaction(
 	registerAsyncCompaction(
 		pi,
 		strategy === "handoff" ? createHandoffAdapter() : createBuiltinPiCompactionAdapter(buildAsyncCompactionResult),
-		{ commandName: "async-compact-now", onLifecycleEvent: metrics?.onLifecycleEvent },
-		{ onCommitted: metrics?.onCommitted, ...injectedDeps },
+		{ commandName: "async-compact-now" },
+		{ metrics, onCommitted: metrics?.onCommitted, ...injectedDeps },
 	);
 }

@@ -132,25 +132,57 @@ That means async generation uses Pi's built-in prompts and behavior for:
 
 ### experimental handoff strategy
 
-`PI_ASYNC_PREFIX_COMPACTION_STRATEGY=handoff` selects a separate generator at registration. It shares the built-in adapter's preparation, validation and marker ownership but uses prompt version `pi-handoff-v1`. Pi appends custom instructions to its own prompt, so this strategy instead calls the session model registry with a replacement system prompt. It serializes the previous summary, history and any split-turn prefix as data for one request, subject to the usual retries. It never needs the unsummarized tail.
+`PI_ASYNC_PREFIX_COMPACTION_STRATEGY=handoff` selects a separate generator at registration. It shares the built-in adapter's preparation, validation and marker ownership but uses prompt version `pi-handoff-v2`. Pi appends custom instructions to its own prompt, so this strategy instead calls the session model registry with a replacement system prompt. It serializes the previous summary, history and any split-turn prefix as data for one request, subject to the usual retries. It never needs the unsummarized tail.
 
 The generator requires a normal stop with nonblank text and no tool calls. It asks for ~4,000 tokens without enforcing a hard output limit. It retains merged file operations in `details`, not an automatic trailer. Pi's synchronous fallback is unchanged. When Pi skips extension metadata, the next handoff recovers the last built-in file inventory across native checkpoints, but not across a foreign extension checkpoint. Before changing the default, compare repeated checkpoints for intent, authorization, outstanding work, implementation state and unsupported claims, then compare context saved and latency. Offline fixtures verify the partition and metadata, not the model's recall.
 
+For handoff only, tool results longer than 2,000 UTF-16 code units share that budget between the beginning, an omission marker and the end. This preserves final errors and artifact references that Pi's head-only serialization can omit. It cannot recover details in the omitted middle or text already filtered by the tool. The original result, raw tail and native serializer are unchanged.
+
+The v2 prompt asks for the decisive result, not just a path to a temporary log. It separates prior reports from directly observed evidence and asks for exact error quotes and artifact references. The synthetic resume case in `test/handoff.test.ts` checks these instructions and the input after a checkpoint. When evaluating generated output, fail the case if it loses the error or durable reference, treats an expired log as proof, revives revoked approval, or repeats an operation whose status is unknown. The test uses a fake provider and cannot establish generation quality.
+
 ### handoff benchmark
 
-On 2026-12-23 we compared the extension's default Pi generator and handoff with GPT-6.3 Astra through Pi 1.10.0. Two synthetic sessions each went through three successive compactions, including one split turn. Each strategy received identical new messages, carried its own previous output forward and retained the same one-message tail. Paired runs ran concurrently with retries off. A separate tool-free request tested continuation after each final checkpoint.
+On 2026-12-23 we compared the extension's default Pi generator and handoff **v1** with GPT-6.3 Astra through Pi 1.10.0. Two synthetic sessions each went through three successive compactions, including one split turn. Each strategy received identical new messages, carried its own previous output forward and retained the same one-message tail. Paired runs ran concurrently with retries off. A separate tool-free request tested continuation after each final checkpoint.
 
 | Across six checkpoints per strategy | Pi | Handoff |
 |---|---:|---:|
 | Estimated message tokens after compaction, summed | 18,188 | 3,802 |
+| Provider input tokens for summarization | 35,023 | 33,407 |
 | Provider output tokens for summarization | 4,747 | 3,075 |
+| Catalog estimate for summarization only (USD) | $0.4701 | $0.3903 |
 | Summary characters excluding automatic lists | 21,606 | 14,869 |
 | Summarization requests | 8 | 6 |
 | Median elapsed time per checkpoint | 21.7 s | 13.4 s |
 
+These are catalog estimates, not billed amounts. Pi returned zero cache counts for both strategies. These can be defaults, so cache activity is unknown. We did not capture usage for the continuation probes, so we cannot compare total cost per verified outcome.
+
 The file-heavy restart task reached 361 tracked paths. Its final projected context fell from ~7,093 to ~878 tokens. The smaller invoice audit reached 17 paths and fell from ~1,489 to ~595. File inventories accounted for 50,804 of the 57,541 characters saved. Both strategies retained identical structured file metadata at every cut.
 
 In manual review, both strategies proposed checking an existing benchmark before retrying it. Both also respected a later no-tools instruction in the audit. Handoff distinguished reported test results from visible tool evidence. These are single samples on one model, not a production speed or recall guarantee. The token estimates exclude system and tool definitions, and their sum is not a billing measurement. The short retained tail isolates summary overhead; larger tails reduce the percentage saved.
+
+### when does early compaction pay off?
+
+Keep the existing start window and native safety threshold. A smaller context is not necessarily cheaper than retaining an already cached prefix. Do not rewrite history to chase possible cache hits.
+
+For a sensitivity check, compare keeping the prefix for another `N` requests with generating one checkpoint now. Assume unchanged task quality, identical new work, no intervening mandatory compaction and a fixed reusable portion of the context. In units of one uncached input token:
+
+- `B` and `A`: estimated message tokens before and after compaction.
+- `G`: summary input plus five times summary output, using the earlier benchmark's catalog price ratio. Treating all summary input as uncached is a modeling assumption, not a verified cache measurement.
+- `r`: price of reading the old prefix or reusing the new one. `w`: price of populating the new prefix on first use.
+- `p`: probability the checkpoint replaces the prefix for those requests. Otherwise the generation cost is wasted and the old prefix remains.
+
+With no subsequent request, generation costs `G` and saves nothing. For `N ≥ 1`, generating now costs less only if `p × [N × (B − A) × r − A × (w − r)] > G`. This charges for rebuilding the retained tail as well as the summary. The first checkpoints of the two v1 tasks give these illustrative break-even points:
+
+| Task | B → A | G | No cache | Warm cache | Warm cache, 50% usable |
+|---|---:|---:|---:|---:|---:|
+| Restart | 7,683 → 514 | 11,681 | 2 requests | 17 | 34 |
+| Invoice | 672 → 399 | 2,635 | 10 requests | 110 | 207 |
+
+Assumptions: `w = 1`, `r = 1` without caching or `0.1` when warm, `p = 1` unless noted. These are not observed cache hits, billing or estimates of actual remaining session length. Higher write prices, partial hits, model changes and retries change the comparison.
+
+Pressure can override the economics. Replaying `test-fixtures/edc-real-long-session.jsonl` without applying any cuts, we estimated projected message tokens at each assistant response including its adjacent tool results. With a 100,000-token window, 16,384 reserved and 20,000 kept, the first preparable snapshot at a 0.5 ratio left 33,043 tokens before the native threshold (41 more assistant boundaries until crossing). At 0.8 it left 3,419 (3 boundaries). At 128,000 the same trace first reached 0.8 on its **last** response, with no observed subsequent use. These are headroom estimates, not wall-clock predictions. An earlier start buys time to finish before fallback but risks more unused work. A later start preserves the warm prefix longer but can miss the window.
+
+For a deployment comparison, match tasks and verify outcomes independently, including permissions, outstanding work and correct continuation. Divide total request costs across **all** attempts (including discarded generation, retries, fallback and subsequent turns) by the number of verified outcomes. Do not count a committed async summary twice. Report incomplete coverage or zero verified outcomes as unknown, not zero cost. Local diagnostics alone cannot establish task success or complete billing. Downstream usage comes from the persisted assistant message only; Pi can account separately for tools and other work.
 
 ## prefix/tail partition
 

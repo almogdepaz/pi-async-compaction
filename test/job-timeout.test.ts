@@ -95,6 +95,28 @@ describe("startAsyncJob lifecycle", () => {
 		expect(state.reason).toBe(InvalidationReason.TIMEOUT);
 	});
 
+	test("a late completion after timeout cannot replace or apply the next job", async () => {
+		const ctx = asyncJobContext(compactableEntries());
+		const state = createRuntimeState();
+		const late = Promise.withResolvers<CompactionResult>();
+		let applies = 0;
+		const triggerCompaction = () => { applies++; };
+		const { deps, triggerTimeout } = asyncJobDepsWithCapturedTimeout({
+			buildAsyncCompactionResult: () => late.promise,
+			triggerCompaction,
+		});
+		expect(startAsyncJobWithDeps(ctx, state, deps)).toBe("started");
+		triggerTimeout();
+		expect(startAsyncJobWithDeps(ctx, state, asyncJobDeps({ triggerCompaction }))).toBe("started");
+		await Promise.resolve();
+		const replacement = state.ready;
+		expect(replacement?.result.summary).toBe("async summary");
+		late.resolve({ summary: "expired", firstKeptEntryId: "u2", tokensBefore: 850 });
+		await late.promise;
+		expect(state.ready).toBe(replacement);
+		expect(applies).toBe(1);
+	});
+
 	test("manual force uses the configured timeout", async () => {
 		const state = createRuntimeState();
 		const { deps, triggerTimeout } = asyncJobDepsWithCapturedTimeout({

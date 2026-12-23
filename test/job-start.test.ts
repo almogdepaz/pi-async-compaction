@@ -221,6 +221,17 @@ describe("startAsyncJob lifecycle", () => {
 		expect(state.jobId).toBe(builtinJobId);
 	});
 
+	test.each([
+		[800, "below_threshold"],
+		[801, "started"],
+		[900, "started"],
+		[901, "above_force_threshold"],
+	] as const)("keeps automatic starts inside Pi's safety window at %i tokens", (tokens, expected) => {
+		const ctx = asyncJobContext(compactableEntries(), tokens, 1_000);
+		const deps = asyncJobDeps({ getStartRatio: () => 0.8, getCompactionSettings: () => ({ ...settings, reserveTokens: 100 }) });
+		expect(startAsyncJobWithDeps(ctx, createRuntimeState(), deps)).toBe(expected);
+	});
+
 	test("does not auto-start when reserve leaves no start window", () => {
 		const state = createRuntimeState();
 		let buildCalls = 0;

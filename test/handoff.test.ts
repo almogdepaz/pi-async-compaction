@@ -77,7 +77,71 @@ describe("handoff summary adapter", () => {
 		expect(prompt).toContain("[Assistant]: old assistant");
 		expect(prompt).not.toContain("raw tail starts here");
 		expect(prompt).not.toMatch(/exact format specified|## Goal|Additional focus|## Original Request/);
-		expect(snapshot.promptVersion).toBe("pi-handoff-v1");
+		expect(snapshot.promptVersion).toBe("pi-handoff-v2");
+	});
+
+	test("carries exact evidence into a resumed handoff even when the temporary log has expired", async () => {
+		// Sanitized checkpoint. Verify what reaches the summarizer, not the faux model's recall.
+		const branch: SessionEntry[] = [
+			userEntry("u1", null, "obsolete request: push when green"),
+			userEntry("u2", "u1", "The log /tmp/restart.log has expired. Report only. No more commands."),
+			{
+				type: "compaction", id: "c", parentId: "u2", timestamp, firstKeptEntryId: "u2", tokensBefore: 500,
+				fromHook: true, details: ownAsyncMarker(),
+				summary: 'Do not push without approval. test/clock.test.ts failed: "expected 17, got 18". '
+					+ "Artifact: ci/run-82/report.json. run-E19 status unknown; check before retrying.",
+			},
+			assistantEntry("a2", "c", "No commands run. The artifact was not independently checked."),
+			userEntry("u3", "a2", "retained follow-up"),
+		];
+		const { provider, requests, run } = fixture(branch);
+		provider.setResponses([fauxAssistantMessage("checkpoint")]);
+		await run();
+		const { messages } = normalizeContext(requests[0][1]);
+		const input = messages[1];
+		if (input.role !== "user") throw new Error("expected serialized data");
+		const data = contentText(input.content);
+		for (const fact of [
+			"Do not push without approval", 'test/clock.test.ts failed: "expected 17, got 18"',
+			"ci/run-82/report.json", "run-E19 status unknown; check before retrying",
+			"/tmp/restart.log has expired", "Report only. No more commands.", "not independently checked",
+		]) expect(data).toContain(fact);
+		expect(data).not.toMatch(/obsolete request|retained follow-up/);
+		const instructions = getCurrentSystemPrompt(messages);
+		expect(instructions).toMatch(/temporary log paths.*hints.*not evidence/i);
+		expect(instructions).toMatch(/quoted errors.*artifact references.*exactly/i);
+		expect(instructions).toMatch(/reported.*directly observed/i);
+	});
+
+	test("keeps the start and decisive end of long tool results within Pi's serialization budget", async () => {
+		const head = "run-E19: /tmp/restart.log has expired\n";
+		const tail = '\ntest/clock.test.ts failed: "expected 17, got 18"\nArtifact: ci/run-182/report.json';
+		const output = head + "🔎".repeat(1_200) + "omitted noise" + "🔎".repeat(1_200) + tail;
+		const branch: SessionEntry[] = [
+			userEntry("u1", null, "check the run"),
+			assistantToolEntry("a1", "u1", "read", "report.txt"),
+			{
+				type: "message", id: "t1", parentId: "a1", timestamp,
+				message: {
+					role: "toolResult", toolCallId: "a1-tool", toolName: "read", isError: true, timestamp: Date.parse(timestamp),
+					content: [{ type: "text", text: output.slice(0, -tail.length) }, { type: "text", text: tail }],
+				},
+			},
+			userEntry("u2", "t1", "retained follow-up"),
+		];
+		const { provider, requests, run, prepared } = fixture(branch);
+		provider.setResponses([fauxAssistantMessage("fresh checkpoint")]);
+		await run();
+		const input = normalizeContext(requests[0][1]).messages[1];
+		if (input.role !== "user") throw new Error("expected serialized data");
+		const data = contentText(input.content);
+		expect(data).toContain(head);
+		expect(data).toEndWith(tail);
+		expect(data).toContain("omitted");
+		expect(data).not.toMatch(/omitted noise|retained follow-up|[\uD800-\uDFFF]/u);
+		expect(data.length - data.indexOf(head)).toBeLessThanOrEqual(2_000);
+		const result = prepared.preparation.messagesToSummarize.find(message => message.role === "toolResult");
+		expect(result && contentText(result.content, "")).toBe(output);
 	});
 
 	test("rewrites inherited history and a split prefix together, retaining file metadata only in details", async () => {
