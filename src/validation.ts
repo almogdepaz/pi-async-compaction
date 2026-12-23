@@ -1,8 +1,8 @@
-import type { ExtensionContext, SessionBeforeCompactEvent, SessionEntry } from "@earendil-works/pi-coding-agent";
-import { buildSessionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext, ProjectedSessionEntry, SessionBeforeCompactEvent, SessionEntry } from "@earendil-works/pi-coding-agent";
+import { buildSessionContext, buildSessionProjection } from "@earendil-works/pi-coding-agent";
 import { InvalidationReason } from "./constants";
 import type { ReadyJob, ResolvedCompactionSettings } from "./types";
-import { estimateMessagesTokens, getThinkingLevel, hasContextEdits, isToolResultEntry, modelKey, settingsKey } from "./utils";
+import { estimateMessagesTokens, getThinkingLevel, hasUnsafeContextEdits, isToolResultEntry, modelKey, settingsKey } from "./utils";
 
 function buildPreviewCompactionEntry(job: ReadyJob, currentPath: readonly SessionEntry[]): SessionEntry {
 	return {
@@ -26,6 +26,7 @@ export function getReadyJobContextInvalidationReason(
 	job: ReadyJob,
 	ctx: ExtensionContext,
 	settings: ResolvedCompactionSettings,
+	boundaryEntries?: readonly ProjectedSessionEntry[],
 ): InvalidationReason | undefined {
 	if (job.sessionId !== ctx.sessionManager.getSessionId()) {
 		return InvalidationReason.SESSION_CHANGED;
@@ -41,8 +42,12 @@ export function getReadyJobContextInvalidationReason(
 	}
 
 	const currentPath = ctx.sessionManager.getBranch();
-	if (hasContextEdits(currentPath)) return InvalidationReason.CONTEXT_EDITED;
-	if (job.thinkingLevel !== getThinkingLevel(currentPath)) {
+	const projection = buildSessionProjection(currentPath);
+	if (hasUnsafeContextEdits(currentPath, projection.entries, job)
+		|| (boundaryEntries && hasUnsafeContextEdits(currentPath, boundaryEntries, job))) {
+		return InvalidationReason.CONTEXT_EDITED;
+	}
+	if (job.thinkingLevel !== getThinkingLevel(currentPath, projection.thinkingLevel)) {
 		return InvalidationReason.THINKING_CHANGED;
 	}
 
@@ -62,6 +67,12 @@ export function getReadyJobContextInvalidationReason(
 		return InvalidationReason.FIRST_KEPT_AFTER_SNAPSHOT;
 	}
 
+	// Another extension may commit a checkpoint while this job runs. Its projection can
+	// hide edits that would have invalidated the old summary.
+	for (let i = snapshotLeafIndex + 1; i < currentPath.length; i++) {
+		if (currentPath[i]?.type === "compaction") return InvalidationReason.SUPERSEDED;
+	}
+
 	const maxAfter = (ctx.model.contextWindow ?? 0) - settings.reserveTokens;
 	if (maxAfter > 0 && estimateAfterApply(job, currentPath) > maxAfter) {
 		return InvalidationReason.TOO_LARGE;
@@ -78,5 +89,8 @@ export function validateReadyJob(
 	if (event.customInstructions?.trim()) {
 		return InvalidationReason.CUSTOM_INSTRUCTIONS;
 	}
+	// Pi omits the failed attempt before its one overflow retry. Use a fresh cut:
+	// the tail accumulated since our snapshot could overflow again.
+	if (event.reason === "overflow" && event.willRetry) return InvalidationReason.CONTEXT_EDITED;
 	return getReadyJobContextInvalidationReason(job, ctx, event.preparation.settings);
 }

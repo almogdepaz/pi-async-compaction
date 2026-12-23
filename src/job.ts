@@ -9,7 +9,7 @@ import { emitLifecycleEvent, getLifecycleDurationMs } from "./diagnostics";
 import { getAbortInvalidationReason, getStatusKey, markStale, nextJobId } from "./runtime-state";
 import type { AsyncCompactionDetails, JobCorrelation, LocalCompactionPreparation, ReadyJob, ResolvedCompactionSettings, RuntimeState, Snapshot } from "./types";
 import { getReadyJobContextInvalidationReason } from "./validation";
-import { getAsyncCompactionMarker, getCompactionSettings, getRetrySettings, getStartRatio, getStartWindow, getTimeoutMs, isEnabled, projectionHasContextEdits } from "./utils";
+import { getAsyncCompactionMarker, getCompactionSettings, getRetrySettings, getStartRatio, getStartWindow, getTimeoutMs, isEnabled } from "./utils";
 
 function getReadyJobReplacementReason(
 	ready: ReadyJob,
@@ -216,8 +216,7 @@ export function proposeBoundaryCompaction(
 	}
 	// Stock Pi reports a cancelled tool batch as a completed turn, so the run signal is checked as well.
 	if (boundary.outcome !== "completed" || ctx.signal?.aborted || !boundary.continues) return undefined;
-	const replacementReason = getReadyJobReplacementReason(state.ready, ctx, deps.getCompactionSettings(ctx))
-		?? (projectionHasContextEdits(boundary.contextEntries) ? InvalidationReason.CONTEXT_EDITED : undefined);
+	const replacementReason = getReadyJobContextInvalidationReason(state.ready, ctx, deps.getCompactionSettings(ctx), boundary.contextEntries);
 	if (replacementReason) {
 		markStale(state, replacementReason);
 		setCliStatus(deps, ctx, state, undefined);
@@ -233,6 +232,7 @@ export function proposeBoundaryCompaction(
 		summary: ready.result.summary,
 		firstKeptEntryId: ready.result.firstKeptEntryId,
 		details: ready.result.details,
+		usage: ready.result.usage,
 	};
 }
 
@@ -365,6 +365,10 @@ function storeReadyResult(state: RuntimeState, snapshot: Snapshot, result: Compa
 	});
 }
 
+function warnBackgroundFailure(ctx: ExtensionContext, state: RuntimeState, reason: "timed out" | "failed"): void {
+	if (ctx.hasUI) ctx.ui.notify(`${state.adapterLabel}: background summary ${reason}. Pi can still compact normally.`, "warning");
+}
+
 function scheduleTimeout(
 	deps: StartAsyncJobDependencies,
 	ctx: ExtensionContext,
@@ -381,6 +385,7 @@ function scheduleTimeout(
 		if (state.status !== "pending" || state.jobId !== jobId) return;
 		markStale(state, InvalidationReason.TIMEOUT);
 		setCliStatus(deps, ctx, state, undefined);
+		warnBackgroundFailure(ctx, state, "timed out");
 	}, timeoutMs);
 }
 
@@ -433,6 +438,8 @@ export function startAsyncJobWithDeps(
 ): StartAsyncJobOutcome {
 	if (!deps.isEnabled()) return "disabled";
 	if (!ctx.model) return "model_missing";
+	// Pending jobs cannot be replaced. Recheck live settings and context when the result arrives.
+	if (state.status === "pending") return "already_pending";
 
 	const settings = deps.getCompactionSettings(ctx);
 	if (!settings.enabled) return "settings_disabled";
@@ -442,7 +449,6 @@ export function startAsyncJobWithDeps(
 		if (blocker) return blocker;
 	}
 
-	if (state.status === "pending") return "already_pending";
 	const readyReplacementReason = state.ready
 		? getReadyJobReplacementReason(state.ready, ctx, settings)
 		: InvalidationReason.SUPERSEDED;
@@ -484,6 +490,7 @@ export function startAsyncJobWithDeps(
 			if (!result.summary.trim()) {
 				recordEmptySummaryFailure(state);
 				setCliStatus(deps, ctx, state, undefined);
+				warnBackgroundFailure(ctx, state, "failed");
 				return;
 			}
 
@@ -502,6 +509,7 @@ export function startAsyncJobWithDeps(
 			}
 			recordBackgroundFailure(state, error);
 			setCliStatus(deps, ctx, state, undefined);
+			warnBackgroundFailure(ctx, state, "failed");
 		});
 	return "started";
 }

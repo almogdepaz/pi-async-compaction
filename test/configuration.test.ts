@@ -4,10 +4,13 @@ import { getStartRatio, getTimeoutMs, isEnabled } from "../src/utils";
 describe("configuration helpers", () => {
 	test("uses defaults for missing and invalid numeric settings", () => {
 		withEnvironment("PI_ASYNC_PREFIX_COMPACTION_TIMEOUT_MS", undefined, () => {
-			expect(getTimeoutMs()).toBe(300_000);
+			expect(getTimeoutMs()).toBe(1_800_000);
 		});
 		withEnvironment("PI_ASYNC_PREFIX_COMPACTION_TIMEOUT_MS", "not-a-number", () => {
-			expect(getTimeoutMs()).toBe(300_000);
+			expect(getTimeoutMs()).toBe(1_800_000);
+		});
+		withEnvironment("PI_ASYNC_PREFIX_COMPACTION_TIMEOUT_MS", "0", () => {
+			expect(getTimeoutMs()).toBe(0);
 		});
 		withEnvironment("PI_ASYNC_PREFIX_COMPACTION_START_RATIO", undefined, () => {
 			expect(getStartRatio()).toBe(0.8);

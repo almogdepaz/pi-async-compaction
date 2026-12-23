@@ -143,6 +143,8 @@ export function registerAsyncCompaction<TPrepared, TResult>(
 			// Starting another job here would snapshot the pre-compaction branch.
 			return { entries: [...event.entries, draft] };
 		}
+		// getBranch() cannot see earlier handlers' drafts until Pi commits this boundary.
+		if (event.entries.some((entry) => entry.type === "context_edit" || entry.type === "compaction")) return;
 		deps.startAsyncJob(ctx, state, { adapter: jobAdapter, force: false });
 		return undefined;
 	});

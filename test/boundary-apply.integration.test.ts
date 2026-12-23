@@ -116,6 +116,8 @@ async function runBoundaryApply(scenario: Scenario, options: BoundaryApplyOption
 		return {
 			// The summary restates the summarized user text, as a real summary would.
 			summary: "background summary: initial request",
+			usage: { input: 20, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 25,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
 			firstKeptEntryId: preparation.firstKeptEntryId,
 			tokensBefore: preparation.tokensBefore,
 			details: { readFiles: [], modifiedFiles: [] },
@@ -266,6 +268,7 @@ test("ready work during a tool turn compacts at the tool boundary without aborti
 	expect(result.autoResumePrompts).toBe(0);
 	expect(result.finalResponses).toBe(1);
 	expect(result.providerCalls).toBe(3);
+	expect(result.compactions[0]?.usage?.totalTokens).toBe(25);
 	// The request after the boundary uses the compacted projection, not the pre-compaction prefix.
 	expect(result.finalRequestTexts?.some((text) => text.includes("background summary"))).toBe(true);
 	expect(result.finalRequestTexts).not.toContain("initial request");

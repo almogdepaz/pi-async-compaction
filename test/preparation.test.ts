@@ -1,16 +1,41 @@
 import { describe, expect, test } from "bun:test";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import { compact } from "@earendil-works/pi-coding-agent";
 import { prepareAsyncCompaction } from "../src/preparation";
 import {
 	assistantEntry,
 	assistantToolEntry,
 	compactionEntry,
+	deterministicStreamFn,
+	testModel,
 	ownAsyncMarker,
 	settings,
 	userEntry,
 } from "./test-fixtures";
 
 describe("prepareAsyncCompaction", () => {
+	test("regenerates inherited file lists exactly once even when a split turn copies history verbatim", async () => {
+		const lists = "\n\n<read-files>\na.ts\n</read-files>\n\n<modified-files>\nb.ts\n</modified-files>";
+		const previous = compactionEntry("c1", "u1", true, {
+			readFiles: ["a.ts"], modifiedFiles: ["b.ts"], ...ownAsyncMarker(),
+		});
+		if (previous.type !== "compaction") throw new Error("missing checkpoint");
+		const prepare = (summary: string, details = previous.details) => prepareAsyncCompaction([
+			userEntry("u1", null, "large request"),
+			{ ...previous, summary, details },
+			assistantEntry("a1", "c1", "x".repeat(1_000)),
+		], settings);
+		const prepared = prepare("history" + lists);
+		if (!prepared) throw new Error("missing preparation");
+		expect(prepared.previousSummary).toBe("history");
+		expect(prepared.messagesToSummarize).toHaveLength(0);
+		const result = await compact(prepared, testModel(), "key", {}, undefined, undefined, "off", deterministicStreamFn);
+		expect(result.summary.split(lists)).toHaveLength(2);
+		expect(result.summary.endsWith(lists)).toBe(true);
+		expect(prepare("history" + lists + "!")?.previousSummary).toBe("history" + lists + "!");
+		expect(prepare("history" + lists, { readFiles: ["a.ts"], modifiedFiles: ["b.ts"] })?.previousSummary).toBe("history" + lists);
+	});
+
 	test("inherits file operations from previous async compactions created by this extension", () => {
 		const entries: SessionEntry[] = [
 			userEntry("u1", null, "kept from previous compaction"),

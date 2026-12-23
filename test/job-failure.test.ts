@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { InvalidationReason } from "../src/constants";
 import { startAsyncJobWithDeps } from "../src/job";
 import { createRuntimeState } from "../src/runtime-state";
@@ -55,6 +56,22 @@ describe("startAsyncJob lifecycle", () => {
 		expect(String(state.status)).toBe("failed");
 		expect(String(state.reason)).toBe(InvalidationReason.FAILED);
 		expect(state.error).toBe("apply failed: render failed");
+	});
+
+	test("warns about background failure without displaying provider error contents", async () => {
+		const warnings: string[] = [];
+		const ctx = {
+			...asyncJobContext(compactableEntries()), hasUI: true,
+			ui: { notify: (message: string) => warnings.push(message) },
+		} as unknown as ExtensionContext;
+		startAsyncJobWithDeps(ctx, createRuntimeState(), asyncJobDeps({
+			buildAsyncCompactionResult: async () => { throw new Error("private provider detail"); },
+		}));
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(warnings).toHaveLength(1);
+		expect(warnings[0]).toContain("failed");
+		expect(warnings[0]).not.toContain("private");
 	});
 
 	test("records background compaction failures", async () => {

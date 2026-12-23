@@ -1,9 +1,9 @@
 import type { Api, Model, RetryPolicy, Usage } from "@earendil-works/pi-ai";
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { ExtensionContext, ProjectedSessionEntry, SessionEntry } from "@earendil-works/pi-coding-agent";
-import { buildSessionContext, buildSessionProjection, calculateContextTokens, estimateTokens, SettingsManager } from "@earendil-works/pi-coding-agent";
-import { DEFAULT_START_RATIO, DEFAULT_TIMEOUT_MS } from "./constants";
-import type { AsyncCompactionMarker, ResolvedCompactionSettings } from "./types";
+import { buildSessionContext, calculateContextTokens, estimateTokens, SettingsManager } from "@earendil-works/pi-coding-agent";
+import { BUILTIN_ADAPTER_ID, DEFAULT_START_RATIO, DEFAULT_TIMEOUT_MS } from "./constants";
+import type { AsyncCompactionMarker, ReadyJob, ResolvedCompactionSettings } from "./types";
 
 type StartWindow =
 	| {
@@ -97,8 +97,10 @@ export function getRetrySettings(ctx: ExtensionContext): RetryPolicy {
 	return SettingsManager.create(ctx.cwd, undefined, { projectTrusted: ctx.isProjectTrusted() }).getRetrySettings();
 }
 
-export function getThinkingLevel(pathEntries: readonly SessionEntry[]): ThinkingLevel {
-	const thinkingLevel = buildSessionContext([...pathEntries]).thinkingLevel;
+export function getThinkingLevel(
+	pathEntries: readonly SessionEntry[],
+	thinkingLevel = buildSessionContext([...pathEntries]).thinkingLevel,
+): ThinkingLevel {
 	return isThinkingLevel(thinkingLevel) ? thinkingLevel : "off";
 }
 
@@ -106,14 +108,33 @@ function isThinkingLevel(value: unknown): value is ThinkingLevel {
 	return typeof value === "string" && ["off", "minimal", "low", "medium", "high", "xhigh", "max"].includes(value);
 }
 
-// Pi does not export projection-aware compaction preparation. Let its synchronous
-// path handle active edits instead of summarizing omitted or replaced raw content.
-export function hasContextEdits(pathEntries: readonly SessionEntry[]): boolean {
-	return projectionHasContextEdits(buildSessionProjection([...pathEntries]).entries);
-}
+// Only the built-in preparation filters omitted failed attempts. Resolve targets on the full
+// branch: a recovery edit can survive a compaction that already removed its target from context.
+export function hasUnsafeContextEdits(
+	path: readonly SessionEntry[],
+	projection: readonly ProjectedSessionEntry[],
+	job?: ReadyJob,
+): boolean {
+	if (!projection.some(({ sourceEntry }) => sourceEntry.type === "context_edit")) return false;
+	if (job && job.adapterId !== BUILTIN_ADAPTER_ID) return true;
 
-export function projectionHasContextEdits(projectedEntries: readonly ProjectedSessionEntry[]): boolean {
-	return projectedEntries.some((entry) => entry.sourceEntry.type === "context_edit");
+	const indices = new Map(path.map((entry, index) => [entry.id, index]));
+	const leaf = job && indices.get(job.snapshotLeafId);
+	const kept = job && indices.get(job.firstKeptEntryId);
+	for (const { sourceEntry: edit } of projection) {
+		if (edit.type !== "context_edit") continue;
+		const index = indices.get(edit.targetId);
+		if (edit.replacement !== null || index === undefined) return true;
+		const target = path[index];
+		if (target?.type !== "message" || target.message.role !== "assistant" || target.message.stopReason !== "error") return true;
+
+		// Uncommitted boundary edits have no branch index. New omissions must not change the
+		// summarized prefix or remove the first kept entry.
+		const editIndex = indices.get(edit.id) ?? path.length;
+		if (index >= editIndex) return true;
+		if (job && (leaf === undefined || kept === undefined || (editIndex > leaf && index <= kept))) return true;
+	}
+	return false;
 }
 
 export function isToolResultEntry(entry: SessionEntry): boolean {

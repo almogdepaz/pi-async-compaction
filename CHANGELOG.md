@@ -1,5 +1,13 @@
 # changelog
 
+## 0.1.11 — 2026-12-23
+
+- raised the default background timeout from 5 to 30 minutes for long summaries. explicit timeouts still take precedence. Pi still takes over if it needs to compact sooner.
+- warn in the UI when background generation fails or times out, without displaying provider errors.
+- let built-in compaction proceed after Pi omits failed assistant attempts. exclude those attempts from summaries and file lists. reject unsafe edits and jobs superseded by another checkpoint. keep overflow retries on Pi's native path.
+- skip settings and usage scans while a job is pending. avoid sending duplicate file lists to the summarizer while preserving the full file metadata.
+- preserve summary usage on turn-boundary compactions.
+
 ## 0.1.10 — 2026-11-18
 
 - removed the Astra remote-context prerelease line and its patched-host checkpoint hook; `0.1.9-astra.*` versions are no longer maintained.

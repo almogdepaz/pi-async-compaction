@@ -142,6 +142,28 @@ describe("extension hooks", () => {
 		expect(notifyMessages).toEqual([]);
 	});
 
+	test("does not summarize the old branch while another handler's edit or checkpoint awaits commit", () => {
+		const inputs: string[] = [];
+		const deps = asyncJobDeps({
+			buildAsyncCompactionResult: async (prepared) => {
+				inputs.push(JSON.stringify(prepared.messagesToSummarize));
+				return { summary: "summary", firstKeptEntryId: prepared.firstKeptEntryId, tokensBefore: 850 };
+			},
+		});
+		for (const draft of [
+			{ type: "context_edit", targetId: "u1", replacement: null },
+			{ type: "compaction", firstKeptEntryId: "u2", summary: "new checkpoint" },
+		] as const) {
+			const { handlers } = extensionHarness({
+				startAsyncJob: (ctx, state) => startAsyncJobWithDeps(ctx, state, deps),
+			});
+			const turnEnd = handlers.get("turn_end");
+			if (!turnEnd) throw new Error("missing turn_end");
+			turnEnd(turnEndEvent({ entries: [draft] }), asyncJobContext(compactableEntries()));
+		}
+		expect(inputs).toEqual([]);
+	});
+
 	test("applies ready async compaction at agent settlement without agent-end polling", async () => {
 		let compactTriggered = 0;
 		const deps = asyncJobDeps({ triggerCompaction: (jobCtx) => jobCtx.compact() });

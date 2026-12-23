@@ -42,7 +42,7 @@ pi install npm:pi-async-compaction
 From git:
 
 ```bash
-pi install git:github.com/almogdepaz/pi-async-compaction@v0.1.10
+pi install git:github.com/almogdepaz/pi-async-compaction@v0.1.11
 ```
 
 Local development:
@@ -93,9 +93,11 @@ Async compaction precomputes summaries early, then applies them only at a safe b
 6. Pi fires `session_before_compact`; if the ready async summary validates, the extension returns it
 7. otherwise Pi falls back to normal synchronous compaction
 
-Manual `/compact` and Pi's normal threshold/overflow compaction can also use a ready async summary.
+Manual `/compact` and Pi's normal threshold compaction can also use a ready async summary. For an overflow retry, Pi makes a fresh cut so the retry does not retain the entire tail accumulated since the snapshot.
 
-Branches with active context edits use Pi's normal synchronous compaction. A context edit also invalidates any previously prepared summary, so omitted or replaced raw content cannot be applied from that summary. Async preparation resumes after compaction moves past those edits.
+When Pi omits a failed assistant attempt during recovery, the built-in adapter excludes it from both the summary and file lists. A new omission can keep a ready summary only if the failed attempt is strictly after the first kept entry. Other active edits, including replacements, still use synchronous compaction.
+
+Pi regenerates file lists from the previous checkpoint's metadata. The built-in adapter skips the matching trailing lists when sending that checkpoint to the summarizer, without truncating the saved file history.
 
 Manual trigger, bypassing the early-start threshold:
 
@@ -164,10 +166,12 @@ See also [docs/async-context-compaction.md](docs/async-context-compaction.md) an
 ```bash
 # optional; built-in default is 0.8, use 0.5 to start precomputing around half context
 PI_ASYNC_PREFIX_COMPACTION_START_RATIO=0.5
-PI_ASYNC_PREFIX_COMPACTION_TIMEOUT_MS=300000
+PI_ASYNC_PREFIX_COMPACTION_TIMEOUT_MS=1800000
 ```
 
 The extension is enabled by default; set `PI_ASYNC_PREFIX_COMPACTION=0` to disable. Reserve and keep-recent tokens come from Pi's normal `compaction` settings. Automatic background jobs only start when `floor(contextWindow * START_RATIO) < tokens <= contextWindow - reserveTokens`; if that window is empty, use a larger context model, lower the start ratio, or lower Pi's reserve tokens. Pi's normal compaction threshold remains `contextWindow - reserveTokens`; the async start ratio controls both how early the background summary is prepared and when a ready summary may apply at an active turn boundary.
+
+The default timeout is 30 minutes for the whole job, including split turns and retries. Set `PI_ASYNC_PREFIX_COMPACTION_TIMEOUT_MS=300000` for the old five-minute limit, or `0` to disable the timeout. Longer deadlines give large summaries time to finish, but also keep a stalled job pending longer. Pi never waits for that deadline: if normal compaction starts while the job is pending, Pi takes over. In interactive sessions, a warning reports a timeout or background failure without showing provider error details.
 
 ## lifecycle diagnostics
 

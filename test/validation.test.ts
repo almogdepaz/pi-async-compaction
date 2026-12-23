@@ -29,6 +29,17 @@ describe("validateReadyJob", () => {
 		expect(validateReadyJob(readyJob(), validationEvent(), validationContext(entries))).toBe("snapshot_leaf_missing");
 	});
 
+	test("a newer checkpoint supersedes a pending snapshot even after it compacts past a context edit", () => {
+		const branch = [
+			...validEntries(),
+			{ type: "context_edit" as const, id: "edit", parentId: "a2", timestamp: new Date(0).toISOString(), targetId: "u1", replacement: null },
+			userEntry("u3", "edit", "new request"),
+			{ type: "compaction" as const, id: "c", parentId: "u3", timestamp: new Date(0).toISOString(),
+				summary: "new checkpoint", firstKeptEntryId: "u3", tokensBefore: 500 },
+		];
+		expect(validateReadyJob(readyJob(), validationEvent(), validationContext(branch))).toBe("superseded");
+	});
+
 	test("rejects ready jobs whose previewed post-apply context is too large", () => {
 		const entries = [
 			userEntry("u1", null, "old prefix"),
