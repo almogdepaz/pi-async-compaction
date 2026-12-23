@@ -1,6 +1,6 @@
 {
   "name": "pi-async-compaction",
-  "version": "0.1.11",
+  "version": "0.2.0",
   "description": "Async context compaction for the Pi coding agent: precompute background summaries for long sessions.",
   "license": "MIT",
   "type": "module",
@@ -48,8 +48,10 @@
     "src/core.ts",
     "src/constants.ts",
     "src/diagnostics.ts",
+    "src/handoff.ts",
     "src/index.ts",
     "src/job.ts",
+    "src/local-metrics.ts",
     "src/preparation.ts",
     "src/runtime-state.ts",
     "src/types.ts",

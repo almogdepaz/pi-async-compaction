@@ -43,6 +43,18 @@ function normalizeProviderHeaders(headers: ProviderHeaders | undefined): Record<
 	return Object.keys(normalized).length > 0 ? normalized : undefined;
 }
 
+export async function resolveCompactionProvider(ctx: ExtensionContext, model: Model<Api>) {
+	const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
+	if (!auth.ok) {
+		throw new Error(auth.error);
+	}
+	const requestHeaders = normalizeProviderHeaders(auth.headers);
+	const requestModel = auth.baseUrl || auth.headers
+		? { ...model, ...(auth.baseUrl ? { baseUrl: auth.baseUrl } : {}), headers: requestHeaders }
+		: model;
+	return { auth, requestModel };
+}
+
 export async function buildAsyncCompactionResult(
 	preparation: LocalCompactionPreparation,
 	model: Model<Api>,
@@ -52,14 +64,7 @@ export async function buildAsyncCompactionResult(
 	compactFn: typeof compact = compact,
 	getRetrySettingsFn: (ctx: ExtensionContext) => RetryPolicy = getRetrySettings,
 ): Promise<CompactionResult> {
-	const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
-	if (!auth.ok) {
-		throw new Error(auth.error);
-	}
-	const requestHeaders = normalizeProviderHeaders(auth.headers);
-	const requestModel = auth.baseUrl || auth.headers
-		? { ...model, ...(auth.baseUrl ? { baseUrl: auth.baseUrl } : {}), headers: requestHeaders }
-		: model;
+	const { auth, requestModel } = await resolveCompactionProvider(ctx, model);
 
 	// Pi's compact() type still excludes nullable ProviderHeaders, but its runtime forwards them
 	// to pi-ai unchanged. Keep the cast at this compatibility boundary until Pi widens the type.
@@ -240,19 +245,19 @@ export function proposeBoundaryCompaction(
  * Resolves a proposed draft from the persisted branch at the next lifecycle event. Pi drops an invalid
  * boundary proposal with only an extension error report, so absence is recorded as an apply failure.
  */
-export function confirmBoundaryCompaction(ctx: ExtensionContext, state: RuntimeState): JobCorrelation | undefined {
+export function confirmBoundaryCompaction(ctx: ExtensionContext, state: RuntimeState) {
 	const proposal = state.boundaryProposal;
 	if (!proposal) return undefined;
 	state.boundaryProposal = undefined;
 	const branch = ctx.sessionManager.getBranch();
 	const proposedAt = proposal.leafId === null ? -1 : branch.findIndex((entry) => entry.id === proposal.leafId);
 	const appended = proposal.leafId === null || proposedAt !== -1 ? branch.slice(proposedAt + 1) : [];
-	const persisted = appended.some((entry) => {
+	const persisted = appended.find((entry) => {
 		if (entry.type !== "compaction") return false;
 		const marker = getAsyncCompactionMarker(entry.details);
 		return marker !== undefined && matchesJobCorrelation(proposal, marker);
 	});
-	if (persisted) return getJobCorrelation(proposal);
+	if (persisted) return persisted;
 	recordApplyError(state, proposal, new Error("turn boundary compaction was not persisted"));
 	return undefined;
 }

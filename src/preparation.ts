@@ -2,6 +2,7 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { buildSessionProjection, findCutPoint } from "@earendil-works/pi-coding-agent";
 import type { FileOperations, LocalCompactionPreparation, ResolvedCompactionSettings } from "./types";
+import { BUILTIN_ADAPTER_ID } from "./constants";
 import { estimateContextUsageTokens, getAsyncCompactionMarker, getStringArrayProperty, hasUnsafeContextEdits } from "./utils";
 
 function createFileOps(): FileOperations {
@@ -41,6 +42,32 @@ function withoutInheritedLists(summary: string, read: string[], modified: string
 	if (read.length) suffix += `\n\n<read-files>\n${read.join("\n")}\n</read-files>`;
 	if (modified.length) suffix += `\n\n<modified-files>\n${modified.join("\n")}\n</modified-files>`;
 	return suffix && summary.endsWith(suffix) ? summary.slice(0, -suffix.length) : summary;
+}
+
+export function prepareHandoff(
+	pathEntries: readonly SessionEntry[],
+	settings: ResolvedCompactionSettings,
+): LocalCompactionPreparation | undefined {
+	const prepared = prepareAsyncCompaction(pathEntries, settings);
+	if (!prepared) return undefined;
+
+	// Pi's native fallback skips extension-owned details. Restore the last built-in
+	// inventory across native checkpoints only, never across a foreign extension.
+	let crossedNative = false;
+	for (let i = pathEntries.length - 1; i >= 0; i--) {
+		const entry = pathEntries[i];
+		if (entry?.type !== "compaction") continue;
+		if (!entry.fromHook) {
+			crossedNative = true;
+			continue;
+		}
+		if (crossedNative && getAsyncCompactionMarker(entry.details)?.adapterId === BUILTIN_ADAPTER_ID) {
+			for (const file of getStringArrayProperty(entry.details, "readFiles")) prepared.fileOps.read.add(file);
+			for (const file of getStringArrayProperty(entry.details, "modifiedFiles")) prepared.fileOps.edited.add(file);
+		}
+		break;
+	}
+	return prepared;
 }
 
 export function prepareAsyncCompaction(

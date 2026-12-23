@@ -35,7 +35,7 @@ describe("confirmBoundaryCompaction", () => {
 		const state = proposedState("a2");
 		const branch = [...branchWithOlderMatchingCompaction(), compactionEntry("c1", "a2", true, ownAsyncMarker())];
 
-		expect(confirmBoundaryCompaction(asyncJobContext(branch), state)).toEqual(correlation);
+		expect(confirmBoundaryCompaction(asyncJobContext(branch), state)).toEqual(branch.at(-1));
 		expect(state.boundaryProposal).toBeUndefined();
 		expect(state.status).toBe("idle");
 		expect(state.error).toBeUndefined();

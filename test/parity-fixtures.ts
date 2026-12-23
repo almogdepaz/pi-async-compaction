@@ -47,6 +47,7 @@ export function recordFromUnknown(value: unknown): Record<string, unknown> | und
 }
 
 function textBlocksFromContent(content: unknown): string[] {
+	if (typeof content === "string") return [content];
 	if (!Array.isArray(content)) return [];
 	return content.flatMap((block) => {
 		const fields = recordFromUnknown(block);

@@ -56,13 +56,15 @@ export type BuildAsyncCompactionResult = (
 
 export function createBuiltinPiCompactionAdapter(
 	buildAsyncCompactionResult: BuildAsyncCompactionResult,
+	promptVersion = SUMMARY_PROMPT_VERSION,
+	prepare = prepareAsyncCompaction,
 ): AsyncCompactionAdapter<BuiltinPiPreparedCompaction, CompactionResult> {
 	return {
 		id: BUILTIN_ADAPTER_ID,
 		label: BUILTIN_ADAPTER_LABEL,
 		prepare: ({ ctx, settings }) => {
 			const branch = ctx.sessionManager.getBranch();
-			const preparation = prepareAsyncCompaction(branch, settings);
+			const preparation = prepare(branch, settings);
 			if (!preparation || !ctx.model) return undefined;
 
 			const snapshotLeafId = branch[branch.length - 1]?.id;
@@ -83,7 +85,7 @@ export function createBuiltinPiCompactionAdapter(
 			modelKey: modelKey(prepared.model),
 			thinkingLevel: prepared.thinkingLevel,
 			settingsKey: settingsKey(settings),
-			promptVersion: SUMMARY_PROMPT_VERSION,
+			promptVersion,
 		}),
 		run: ({ ctx, prepared, signal }) =>
 			buildAsyncCompactionResult(prepared.preparation, prepared.model, ctx, prepared.thinkingLevel, signal),

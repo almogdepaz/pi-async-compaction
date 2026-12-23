@@ -15,7 +15,7 @@ Async compaction prepares Pi-compatible compaction summaries before you hit the 
 ## why install it
 
 - less waiting when context gets large
-- Pi-compatible summaries generated with Pi's exported compaction logic
+- Pi's own summaries by default, or an opt-in continuation summary
 - safe idle apply, plus non-aborting apply at a continuing turn boundary when an active turn is already over the async threshold
 - status-line visibility while a background job is pending or ready
 - manual `/compact` and Pi's normal threshold/overflow compaction still work
@@ -28,7 +28,7 @@ Best for long coding sessions, repo audits, multi-file edits, and context-heavy 
 | --- | --- |
 | waits to summarize when compaction is triggered | prepares the summary earlier in the background |
 | can land right before your next turn continues | applies at an idle boundary, or over the async threshold at a completed continuing turn boundary, without aborting |
-| uses Pi's built-in compaction behavior | also uses Pi's built-in compaction behavior |
+| uses Pi's built-in compaction behavior | uses Pi's generator by default |
 | visible as a synchronous pause | visible as a quiet status-line job |
 
 ## install
@@ -42,7 +42,7 @@ pi install npm:pi-async-compaction
 From git:
 
 ```bash
-pi install git:github.com/almogdepaz/pi-async-compaction@v0.1.11
+pi install git:github.com/almogdepaz/pi-async-compaction@v0.2.0
 ```
 
 Local development:
@@ -86,7 +86,7 @@ The static preview above is also used for the pi.dev package gallery.
 Async compaction precomputes summaries early, then applies them only at a safe boundary:
 
 1. after a turn, if context usage crosses the async start threshold, a background summary starts
-2. the background job reuses Pi's compaction preparation/generation behavior so the summary stays Pi-compatible
+2. the background job prepares a prefix and generates a summary using Pi's generator by default
 3. when the summary is ready, the extension applies it immediately if Pi is idle and has no queued messages
 4. if Pi is actively responding and still over the async threshold, the extension proposes the ready summary as a Pi `turn_end` compaction draft at the next completed, non-cancelled turn that continues with tool results, a follow-up or queued messages; Pi commits it before the next provider call, without aborting
 5. otherwise the ready summary is kept for later and Pi's status bar shows `<adapter label>: ready`; at Pi's next `agent_settled` event, the extension applies it if no messages are queued
@@ -97,7 +97,7 @@ Manual `/compact` and Pi's normal threshold compaction can also use a ready asyn
 
 When Pi omits a failed assistant attempt during recovery, the built-in adapter excludes it from both the summary and file lists. A new omission can keep a ready summary only if the failed attempt is strictly after the first kept entry. Other active edits, including replacements, still use synchronous compaction.
 
-Pi regenerates file lists from the previous checkpoint's metadata. The built-in adapter skips the matching trailing lists when sending that checkpoint to the summarizer, without truncating the saved file history.
+By default, Pi regenerates file lists from the previous checkpoint's metadata. The built-in adapter skips the matching trailing lists when sending that checkpoint to the summarizer, without truncating the saved file history.
 
 Manual trigger, bypassing the early-start threshold:
 
@@ -173,7 +173,24 @@ The extension is enabled by default; set `PI_ASYNC_PREFIX_COMPACTION=0` to disab
 
 The default timeout is 30 minutes for the whole job, including split turns and retries. Set `PI_ASYNC_PREFIX_COMPACTION_TIMEOUT_MS=300000` for the old five-minute limit, or `0` to disable the timeout. Longer deadlines give large summaries time to finish, but also keep a stalled job pending longer. Pi never waits for that deadline: if normal compaction starts while the job is pending, Pi takes over. In interactive sessions, a warning reports a timeout or background failure without showing provider error details.
 
+## opt-in handoff summaries
+
+```bash
+PI_ASYNC_PREFIX_COMPACTION_STRATEGY=handoff pi
+```
+
+Set `PI_ASYNC_PREFIX_COMPACTION_STRATEGY=handoff` before starting Pi. Unset it or use `pi` to return to the default. Unknown values select `pi`. The extension reads the strategy once when it loads.
+
+The handoff prompt asks the model to rewrite the current task state, not accumulate a history. It prioritizes the user's objective and permissions, verified work, unresolved issues, decisions and next steps. About 4,000 tokens is a target, not a limit. Important details can take more space. The extension rejects incomplete responses rather than truncating them.
+
+The extension keeps file metadata in the checkpoint but does not append automatic file lists to the handoff. The model can still mention relevant paths. The recent conversation stays verbatim. Normal Pi fallback can still generate file lists. A [small paired benchmark](ASYNC_COMPACTION_DESIGN.md#handoff-benchmark) checked repeated compactions on synthetic tasks. It does not establish quality on other models or long production sessions.
+
 ## lifecycle diagnostics
+
+For the built-in extension, set `PI_ASYNC_PREFIX_COMPACTION_DIAGNOSTICS_DIR` to an existing **absolute path** to a private local directory. Leave it unset to disable logging (default). Each registration writes one new `async-compaction-<uuid>.jsonl` file on the first event (mode `0600`, up to 1 MiB). Remove old files yourself. A write failure disables logging for that registration, not compaction.
+
+Each line reports local timing and strategy. `ready` measures generation; `handed_off` includes time spent ready. Only `committed` confirms persistence. Its source is `boundary`, `session` (our async result), or `native` (including manual Pi compactions). Compare `sync_fallback` invalidations separately from native commits. Commit records include summary sizes, estimated message tokens before and after the cut, and provider input/output counts when available. These estimates are not billing data. Logging adds synchronous local writes and two message projections per commit. It excludes text, file names, credentials and raw errors.
+
 
 Package authors using `pi-async-compaction/core` can measure lifecycle behavior without enabling a telemetry service. Pass an observer when registering the adapter:
 

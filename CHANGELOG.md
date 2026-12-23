@@ -1,5 +1,11 @@
 # changelog
 
+## 0.2.0 — 2026-12-23
+
+- add an opt-in `handoff` strategy for concise continuation summaries without automatic file lists. retain Pi file metadata and the raw tail. Pi generation stays the default.
+- add optional local, metadata-only diagnostics for generation, handoff, invalidation, failure and committed compactions.
+- check the newly saved checkpoint when Pi reports an older entry with identical summary text.
+
 ## 0.1.11 — 2026-12-23
 
 - raised the default background timeout from 5 to 30 minutes for long summaries. explicit timeouts still take precedence. Pi still takes over if it needs to compact sooner.

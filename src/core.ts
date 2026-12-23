@@ -25,6 +25,7 @@ export interface RegisterAsyncCompactionOptions {
 }
 
 export interface AsyncCompactionCoreDependencies {
+	readonly onCommitted?: (ctx: ExtensionContext, source: "boundary" | "session" | "native", entryId: string) => void;
 	readonly applyReadyCompaction: typeof applyReadyCompaction;
 	readonly proposeBoundaryCompaction: typeof proposeBoundaryCompaction;
 	readonly startAsyncJob: typeof startAsyncJob;
@@ -122,7 +123,10 @@ export function registerAsyncCompaction<TPrepared, TResult>(
 
 	// Pi emits no session_compact for a committed turn_end draft, so the branch confirms it.
 	const resolveBoundaryProposal = (ctx: ExtensionContext): void => {
-		if (confirmBoundaryCompaction(ctx, state)) completeHandOff(ctx);
+		const entry = confirmBoundaryCompaction(ctx, state);
+		if (!entry) return;
+		completeHandOff(ctx);
+		deps.onCommitted?.(ctx, "boundary", entry.id);
 	};
 
 	pi.on("turn_start", (_event, ctx) => {
@@ -190,12 +194,21 @@ export function registerAsyncCompaction<TPrepared, TResult>(
 	});
 
 	pi.on("session_compact", (event, ctx) => {
-		const marker = event.fromExtension ? getAsyncCompactionMarker(event.compactionEntry.details) : undefined;
+		// Pi can report the first entry with the same summary text instead of the new one.
+		const leaf = ctx.sessionManager.getLeafEntry();
+		const entry = leaf?.type === "compaction" && leaf.summary === event.compactionEntry.summary
+			? leaf : event.compactionEntry;
+		if (!event.fromExtension) {
+			deps.onCommitted?.(ctx, "native", entry.id);
+			return;
+		}
+		const marker = getAsyncCompactionMarker(entry.details);
 		if (!marker || marker.adapterId !== state.adapterId) return;
 
 		const correlation = getJobCorrelation(marker);
 		if (!matchesJobCorrelation(state.lastHandedOff, correlation)) return;
 		completeHandOff(ctx);
+		deps.onCommitted?.(ctx, "session", entry.id);
 	});
 
 	pi.on("session_compact_failed", (event) => {

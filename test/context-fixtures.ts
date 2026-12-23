@@ -181,6 +181,7 @@ export function extensionHarness(deps?: Parameters<typeof asyncPrefixCompaction>
 		},
 	} as unknown as ExtensionAPI;
 	const ctx = {
+		sessionManager: { getLeafEntry: () => undefined },
 		hasUI: true,
 		hasPendingMessages: () => false,
 		ui: {

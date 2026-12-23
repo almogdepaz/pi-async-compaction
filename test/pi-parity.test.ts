@@ -1,11 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import { compact } from "@earendil-works/pi-coding-agent";
+import { contentText } from "@earendil-works/pi-ai";
+import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
+import { buildSessionProjection, compact } from "@earendil-works/pi-coding-agent";
+import { createHandoffAdapter } from "../src/handoff";
 import { prepareAsyncCompaction } from "../src/preparation";
 import { estimateContextUsageTokens } from "../src/utils";
 import {
 	assistantEntry,
 	assistantToolEntry,
+	asyncJobContext,
 	compactionEntry,
 	deterministicStreamFn,
 	estimatePiContextTokens,
@@ -14,6 +17,7 @@ import {
 	realLongEdcEntries,
 	settings,
 	testModel,
+	timestamp,
 	userEntry,
 } from "./test-fixtures";
 
@@ -71,6 +75,62 @@ describe("Pi preparation parity sentinels", () => {
 		];
 
 		expect(estimateContextUsageTokens(messages)).toBe(estimatePiContextTokens(messages).tokens);
+	});
+
+	explicitRealParityTest("keeps Pi file metadata and the raw tail across four offline handoffs", async () => {
+		const entries = realLongEdcEntries();
+		const branch: SessionEntry[] = [];
+		const adapter = createHandoffAdapter();
+		const requests: string[] = [];
+		const stream: typeof deterministicStreamFn = (model, context, options) => {
+			const user = context.messages.find(message => message.role === "user");
+			if (!user) throw new Error("missing serialized prefix");
+			requests.push(contentText(user.content));
+			return deterministicStreamFn(model, context, options);
+		};
+		const config = { ...settings, keepRecentTokens: 10_000 };
+		const ctx = {
+			...asyncJobContext(branch, 200_000, 400_000),
+			modelRegistry: {
+				getApiKeyAndHeaders: async () => ({ ok: true }),
+				streamSimple: stream,
+			},
+		} as unknown as ExtensionContext;
+
+		let previous: string | undefined;
+		let next = 0;
+		for (let round = 1; round <= 4; round++) {
+			const end = Math.floor(round * entries.length / 4);
+			for (const entry of entries.slice(next, end)) {
+				branch.push({ ...entry, parentId: branch.at(-1)?.id ?? null });
+			}
+			next = end;
+			const prepared = adapter.prepare({ ctx, settings: config });
+			if (!prepared) throw new Error("expected compactable prefix");
+			expect(prepared.preparation.previousSummary).toBe(previous);
+			const snapshot = adapter.createSnapshot({ ctx, jobId: String(round), prepared, settings: config });
+			const signal = new AbortController().signal;
+			const result = await adapter.run({ ctx, prepared, signal });
+			expect(requests).toHaveLength(round);
+			if (previous) expect(requests.at(-1)).toContain(previous);
+			expect(result.summary).not.toBe(previous);
+			const pi = await compact(prepared.preparation, prepared.model, "test-key", {}, undefined, signal, "off", deterministicStreamFn);
+			expect(result.details).toEqual(pi.details);
+			if (!result.details || typeof result.details !== "object") throw new Error("missing file metadata");
+			expect(pi.summary).toContain("<read-files>");
+			expect(result.summary).not.toMatch(/<read-files>|<modified-files>/);
+			expect(result.firstKeptEntryId).toBe(pi.firstKeptEntryId);
+			const before = buildSessionProjection(branch).entries;
+			const cut = before.findIndex(entry => entry.sourceEntry.id === result.firstKeptEntryId);
+			expect(cut).toBeGreaterThan(0);
+			branch.push({
+				...result, id: `checkpoint-${round}`, type: "compaction", parentId: branch.at(-1)!.id, timestamp, fromHook: true,
+				details: { ...result.details, asyncPrefixCompaction: { ...snapshot, adapterId: adapter.id } },
+			});
+			const tail = buildSessionProjection(branch).entries.slice(1);
+			expect(tail.flatMap(entry => entry.messages)).toEqual(before.slice(cut).flatMap(entry => entry.messages));
+			previous = result.summary;
+		}
 	});
 
 	explicitRealParityTest("produces the same deterministic compaction result as Pi for a real long edc conversation", async () => {
