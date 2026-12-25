@@ -6,7 +6,7 @@ import { fauxAssistantMessage, fauxProvider, InMemoryCredentialStore } from "@ea
 import { buildSessionProjection, createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, type CompactionResult } from "@earendil-works/pi-coding-agent";
 import asyncPrefixCompaction from "../src/index";
 import { handOffReadyJob, startAsyncJobWithDeps } from "../src/job";
-import { assistantEntry, asyncJobContext, asyncJobDeps, compactableEntries, compactionEntry, extensionHarness, ownAsyncMarker, readyJob, settings, turnEndEvent, validationEvent } from "./test-fixtures";
+import { assistantEntry, asyncJobContext, asyncJobDeps, compactableEntries, compactionEntry, extensionHarness, ownAsyncMarker, readyJob, settings, timestamp, turnEndEvent, validationEvent } from "./test-fixtures";
 
 const strategy = "PI_ASYNC_PREFIX_COMPACTION_STRATEGY";
 const diagnostics = "PI_ASYNC_PREFIX_COMPACTION_DIAGNOSTICS_DIR";
@@ -26,7 +26,7 @@ test.each([
 	[undefined, "pi-compact-background-v1"],
 	["pi", "pi-compact-background-v1"],
 	["unknown", "pi-compact-background-v1"],
-	["handoff", "pi-handoff-v2"],
+	["handoff", "pi-handoff-v3"],
 ] as const)("strategy %s selects a built-in adapter once at registration", (mode, expected) => {
 	if (mode === undefined) delete process.env[strategy];
 	else process.env[strategy] = mode;
@@ -98,11 +98,52 @@ test("local metrics separate generation, handoff and confirmed application witho
 	expect(events[3]).toMatchObject({ event: "committed", source: "session", strategy: "pi",
 		usageScope: "generation_copy", job: 1, ...counts, summaryChars: 14, previousSummaryChars: 0,
 		estimatedTokensBefore: expect.any(Number), estimatedTokensAfter: expect.any(Number) });
+	expect(events[3]).not.toHaveProperty("cutoffAgeMs"); // commit timestamp precedes the tail
 	// Pi 1.10 finds the first entry with matching summary text, even for a later commit.
 	entries.push({ ...entry, id: "native", parentId: "c", fromHook: false, details: undefined });
 	handlers.get("session_compact")!({ fromExtension: false, compactionEntry: entry }, ctx);
 	expect(records(dir).slice(4)).toEqual([expect.objectContaining({ event: "committed", source: "native",
 		previousSummaryChars: 14, usageScope: "generation", ...counts })]);
+	expect(records(dir).at(-1)).not.toHaveProperty("tailTaskAssignments");
+});
+
+test("committed tail metrics separate snapshot, generation, waiting and late confirmation", async () => {
+	const dir = enableDiagnostics();
+	const entries = compactableEntries();
+	const context = asyncJobContext(entries);
+	const ctx = { ...context, isIdle: () => false, sessionManager: { ...context.sessionManager, getLeafEntry: () => entries.at(-1) } };
+	const deps = asyncJobDeps();
+	const { handlers } = extensionHarness({
+		startAsyncJob: (ctx, state, options) => startAsyncJobWithDeps(ctx, state, deps, { force: false, ...options, adapter: deps.adapter }),
+	});
+	const taskEvent = (type: string) => entries.push({
+		type: "custom_message", id: "SECRET-" + entries.length, parentId: entries.at(-1)!.id, timestamp,
+		customType: "pi-tasks-event", display: true, content: "SECRET task.completed",
+		details: { event: { type, taskId: "SECRET" } },
+	});
+	handlers.get("turn_end")!(turnEndEvent(), ctx);
+	taskEvent("task.created");
+	entries.push({ type: "custom", id: "meta", parentId: entries.at(-1)!.id, timestamp, customType: "not-a-message", data: {} });
+	await Promise.resolve();
+	expect(records(dir).at(-1).event).toBe("ready");
+	taskEvent("task.reassigned");
+	taskEvent("task.completed");
+	taskEvent("task.information");
+	entries.push({
+		type: "message", id: "done", parentId: entries.at(-1)!.id, timestamp,
+		message: { role: "toolResult", toolName: "agent_task_done", toolCallId: "SECRET", isError: false,
+			content: [], timestamp: Date.parse(timestamp), details: { requestedStatus: "completed", observedCanonicalStatus: "active" } },
+	});
+	const { compaction } = await handlers.get("session_before_compact")!(validationEvent(), ctx) as { compaction: CompactionResult };
+	const entry = { ...compaction, type: "compaction" as const, id: "c", parentId: "done",
+		timestamp: new Date(Date.parse(timestamp) + 45_000).toISOString(), fromHook: true };
+	entries.push(entry);
+	taskEvent("task.created");
+	handlers.get("session_compact")!({ fromExtension: true, compactionEntry: entry }, ctx);
+	expect(records(dir).at(-1)).toMatchObject({
+		event: "committed", cutoffAgeMs: 45_000, messagesDuringGeneration: 1,
+		tailTaskAssignments: 2, tailTaskCompletions: 1, tailTaskDoneResults: 1,
+	});
 });
 
 test("a fork inherits a checkpoint but cannot inherit its local generation number", async () => {
@@ -246,7 +287,10 @@ test("a boundary proposal counts only after the matching entry is persisted", ()
 	entries.push({ ...ready.result, type: "compaction", id: "c", parentId: "u2", timestamp: new Date(0).toISOString() });
 	handlers.get("turn_start")!({}, ctx);
 	handlers.get("turn_start")!({}, ctx);
-	expect(records(dir).slice(1)).toEqual([expect.objectContaining({ event: "committed", source: "boundary" })]);
+	const [commit] = records(dir).slice(1);
+	expect(commit).toMatchObject({ event: "committed", source: "boundary", tailTaskAssignments: 0 });
+	expect(commit).not.toHaveProperty("messagesDuringGeneration"); // no observed ready leaf
+	expect(records(dir)).toHaveLength(2);
 });
 
 test("an unavailable diagnostics directory cannot disrupt fallback or leak errors", async () => {
@@ -439,7 +483,7 @@ test("checkpoint observations require a fresh matched request and a completed tu
 	}
 });
 
-test("stock Pi exposes a resumed checkpoint after context filters, before provider conversion", async () => {
+test.each(["pi-handoff-v1", "pi-handoff-v2", "pi-handoff-v3"])("stock Pi exposes a resumed %s checkpoint after context filters, before provider conversion", async promptVersion => {
 	const dir = enableDiagnostics();
 	const cwd = process.cwd();
 	const agentDir = join(dir, "virtual");
@@ -447,7 +491,7 @@ test("stock Pi exposes a resumed checkpoint after context filters, before provid
 	const kept = sessionManager.appendMessage({ role: "user", content: "SECRET tail", timestamp: 0 });
 	const marker = readyJob().result.details!.asyncPrefixCompaction;
 	sessionManager.appendCompaction("SECRET checkpoint", kept, 100, {
-		asyncPrefixCompaction: { ...marker, promptVersion: "pi-handoff-v1" },
+		asyncPrefixCompaction: { ...marker, promptVersion },
 	}, true);
 	const modelRuntime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null, refreshOnCreate: false });
 	const provider = fauxProvider({ provider: "checkpoint-observation-test" });

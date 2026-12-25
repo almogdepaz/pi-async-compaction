@@ -4,10 +4,10 @@ import { isAbsolute, join } from "node:path";
 import type { Usage } from "@earendil-works/pi-ai";
 import { buildSessionProjection, getLatestCompactionEntry } from "@earendil-works/pi-coding-agent";
 import type {
-	CompactionEntry, ContextWithSystemEvent, ExtensionContext, SessionBeforeCompactEvent, SessionCompactEvent,
+	CompactionEntry, ContextWithSystemEvent, ExtensionContext, ProjectedSessionEntry, SessionBeforeCompactEvent, SessionCompactEvent,
 	SessionCompactFailedEvent, SessionEntry, TurnEndEvent,
 } from "@earendil-works/pi-coding-agent";
-import { BUILTIN_ADAPTER_ID, SUMMARY_PROMPT_VERSION } from "./constants";
+import { BUILTIN_ADAPTER_ID, HANDOFF_PROMPT_VERSION, SUMMARY_PROMPT_VERSION } from "./constants";
 import type { AsyncCompactionLifecycleEvent } from "./diagnostics";
 import type { ReadyJob } from "./types";
 import { estimateMessagesTokens, getAsyncCompactionMarker } from "./utils";
@@ -39,8 +39,44 @@ function checkpointStrategy(entry: CompactionEntry) {
 	const marker = getAsyncCompactionMarker(entry.details);
 	if (marker?.adapterId !== BUILTIN_ADAPTER_ID) return undefined;
 	if (marker.promptVersion === SUMMARY_PROMPT_VERSION) return "pi";
-	if (marker.promptVersion === "pi-handoff-v1" || marker.promptVersion === "pi-handoff-v2") return "handoff";
+	if (["pi-handoff-v1", "pi-handoff-v2", HANDOFF_PROMPT_VERSION].includes(marker.promptVersion)) return "handoff";
 	return undefined;
+}
+
+// Pi projects the checkpoint first, then exactly the retained tail. Use branch order, not
+// message timestamps, to distinguish generation from waiting for a safe boundary.
+function tailFields(entry: CompactionEntry, entries: readonly ProjectedSessionEntry[], readyLeafId: string | undefined) {
+	const first = entries[1]?.sourceEntry;
+	if (!first || first.id !== entry.firstKeptEntryId) return;
+	const cutoffAgeMs = nonnegativeCount(Date.parse(entry.timestamp) - Date.parse(first.timestamp));
+	const snapshotLeafId = getAsyncCompactionMarker(entry.details)?.snapshotLeafId;
+	const snapshot = entries.findIndex(row => row.sourceEntry.id === snapshotLeafId);
+	const ready = entries.findIndex(row => row.sourceEntry.id === readyLeafId);
+	let messagesDuringGeneration = 0;
+	let tailTaskAssignments = 0;
+	let tailTaskCompletions = 0;
+	let tailTaskDoneResults = 0;
+	for (let i = 1; i < entries.length; i++) {
+		const { messages } = entries[i]!;
+		if (i > snapshot && i <= ready) messagesDuringGeneration += messages.length;
+		for (const message of messages) {
+			// A worker's terminal intent is not proof that the task origin accepted completion.
+			if (message.role === "toolResult" && message.toolName === "agent_task_done" && !message.isError) {
+				tailTaskDoneResults++;
+			}
+			if (message.role !== "custom" || message.customType !== "pi-tasks-event") continue;
+			const details = message.details;
+			if (!details || typeof details !== "object" || !("event" in details)) continue;
+			const event = details.event;
+			if (!event || typeof event !== "object" || !("type" in event)) continue;
+			if (event.type === "task.created" || event.type === "task.reassigned") tailTaskAssignments++;
+			if (event.type === "task.completed") tailTaskCompletions++;
+		}
+	}
+	return {
+		cutoffAgeMs, tailTaskAssignments, tailTaskCompletions, tailTaskDoneResults,
+		messagesDuringGeneration: snapshot > 0 && ready >= snapshot ? messagesDuringGeneration : undefined,
+	};
 }
 
 interface ObservedContext {
@@ -57,6 +93,7 @@ export function createLocalMetrics(strategy: "pi" | "handoff") {
 	const file = join(directory, `async-compaction-${randomUUID()}.jsonl`);
 	let bytes = 0;
 	let readyMs: number | undefined;
+	let readyLeafId: string | undefined;
 	let job = 0;
 	// Only session_before_compact opens this slot. A turn_end draft has its own confirmation path.
 	let proposal: { jobId: string; sessionId: string; leafId: string; reason: SessionBeforeCompactEvent["reason"] } | undefined;
@@ -118,6 +155,14 @@ export function createLocalMetrics(strategy: "pi" | "handoff") {
 	}
 
 	return {
+		onGenerationReady(ctx: ExtensionContext) {
+			if (bytes >= MAX_BYTES) return;
+			try {
+				readyLeafId = ctx.sessionManager.getLeafId() ?? undefined;
+			} catch {
+				disable();
+			}
+		},
 		onSessionProposal(ctx: ExtensionContext, ready: ReadyJob, event: SessionBeforeCompactEvent) {
 			if (bytes >= MAX_BYTES) return;
 			try {
@@ -151,6 +196,7 @@ export function createLocalMetrics(strategy: "pi" | "handoff") {
 				record(unconfirmed);
 				job++;
 				readyMs = undefined;
+				readyLeafId = undefined;
 				unconfirmedJobId = undefined;
 			}
 			if (event.event === "failed" && event.phase === "apply") {
@@ -191,7 +237,7 @@ export function createLocalMetrics(strategy: "pi" | "handoff") {
 				committed.set(entryId, localJob);
 				// Confirmation may arrive after more messages. Compare the same prefix on both sides.
 				const before = branch.slice(0, index);
-				const after = branch.slice(0, index + 1);
+				const after = buildSessionProjection(branch.slice(0, index + 1));
 				const previous = getLatestCompactionEntry(before);
 				return {
 					event: "committed", source, job: localJob,
@@ -200,7 +246,8 @@ export function createLocalMetrics(strategy: "pi" | "handoff") {
 					usageScope: source === "native" ? "generation" : "generation_copy",
 					...usageFields(entry.usage),
 					estimatedTokensBefore: nonnegativeCount(estimateMessagesTokens(buildSessionProjection(before).messages)),
-					estimatedTokensAfter: nonnegativeCount(estimateMessagesTokens(buildSessionProjection(after).messages)),
+					estimatedTokensAfter: nonnegativeCount(estimateMessagesTokens(after.messages)),
+					...(source === "native" ? {} : tailFields(entry, after.entries, readyLeafId)),
 				};
 			});
 		},

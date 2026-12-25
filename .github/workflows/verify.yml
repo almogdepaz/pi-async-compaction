@@ -4,7 +4,7 @@ on:
   pull_request:
   push:
     branches: [main, "release/pi-1.x-compat"]
-    tags: ["v0.1.9", "v0.1.10", "v0.1.11", "v0.2.0"]
+    tags: ["v0.1.9", "v0.1.10", "v0.1.11", "v0.2.0", "v0.2.1"]
 
 jobs:
   current:

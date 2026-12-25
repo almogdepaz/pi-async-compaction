@@ -104,6 +104,7 @@ interface StartAsyncJobDependencies {
 }
 
 interface StartAsyncJobOptions {
+	readonly onGenerationReady?: (ctx: ExtensionContext) => void;
 	readonly adapter?: AsyncCompactionAdapter<unknown, unknown>;
 	readonly force: boolean;
 	readonly timeoutMs?: number;
@@ -499,6 +500,7 @@ export function startAsyncJobWithDeps(
 				return;
 			}
 
+			options.onGenerationReady?.(ctx);
 			storeReadyResult(state, snapshot, result);
 			applyReadyCompaction(ctx, state, deps);
 		})

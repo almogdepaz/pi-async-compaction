@@ -124,6 +124,10 @@ export function registerAsyncCompaction<TPrepared, TResult>(
 		pi.on("agent_end", metrics.resetTurn);
 	}
 
+	const startJob = (ctx: ExtensionContext, force: boolean) => deps.startAsyncJob(ctx, state, {
+		adapter: jobAdapter, force, onGenerationReady: metrics?.onGenerationReady,
+	});
+
 	const completeHandOff = (ctx: ExtensionContext): void => {
 		state.lastHandedOff = undefined;
 		state.lifecycleStartedAtMs = undefined;
@@ -163,7 +167,7 @@ export function registerAsyncCompaction<TPrepared, TResult>(
 		}
 		// getBranch() cannot see earlier handlers' drafts until Pi commits this boundary.
 		if (event.entries.some((entry) => entry.type === "context_edit" || entry.type === "compaction")) return;
-		deps.startAsyncJob(ctx, state, { adapter: jobAdapter, force: false });
+		startJob(ctx, false);
 		return undefined;
 	});
 
@@ -244,7 +248,7 @@ export function registerAsyncCompaction<TPrepared, TResult>(
 		pi.registerCommand(options.commandName, {
 			description: options.commandDescription ?? DEFAULT_COMMAND_DESCRIPTION,
 			handler: async (_args, ctx) => {
-				const message = formatManualStartOutcome(deps.startAsyncJob(ctx, state, { adapter: jobAdapter, force: true }));
+				const message = formatManualStartOutcome(startJob(ctx, true));
 				if (message && ctx.hasUI) ctx.ui.notify(message, "info");
 				if (message && !ctx.hasUI) console.log(message);
 			},

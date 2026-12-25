@@ -1,7 +1,7 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { contentText, createFauxCore, fauxAssistantMessage, fauxText, fauxToolCall, getCurrentSystemPrompt, normalizeContext } from "@earendil-works/pi-ai";
 import type { ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
-import { compact, SettingsManager } from "@earendil-works/pi-coding-agent";
+import { buildSessionProjection, compact, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { BUILTIN_ADAPTER_ID } from "../src/constants";
 import { createHandoffAdapter } from "../src/handoff";
 import { assistantEntry, assistantToolEntry, asyncJobContext, compactableEntries, deterministicStreamFn, ownAsyncMarker, preparePiCompaction, settings, testModel, timestamp, userEntry } from "./test-fixtures";
@@ -77,7 +77,45 @@ describe("handoff summary adapter", () => {
 		expect(prompt).toContain("[Assistant]: old assistant");
 		expect(prompt).not.toContain("raw tail starts here");
 		expect(prompt).not.toMatch(/exact format specified|## Goal|Additional focus|## Original Request/);
-		expect(snapshot.promptVersion).toBe("pi-handoff-v2");
+		expect(snapshot.promptVersion).toBe("pi-handoff-v3");
+	});
+
+	test("warns about stale work even when the model directs a duplicate completion", async () => {
+		const completed = userEntry("u2", "a1", "Task A completed. Do not resubmit.");
+		const branch: SessionEntry[] = [
+			userEntry("u1", null, "Task A only: submit the report once."),
+			assistantEntry("a1", "u1", "Report prepared; submission pending."),
+			completed,
+		];
+		const { provider, requests, run } = fixture(branch);
+		const stale = "Submit Task A now.";
+		provider.setResponses([fauxAssistantMessage(stale)]);
+		const pending = run();
+		branch.push({
+			type: "custom_message", id: "new", parentId: "u2", timestamp, display: true,
+			customType: "pi-tasks-event", content: "Task B: review only. No submission.",
+			details: { event: { type: "task.created" } },
+		});
+		const result = await pending;
+		const { messages } = normalizeContext(requests[0][1]);
+		expect(JSON.stringify(messages)).not.toMatch(/Task A completed|Task B/);
+		branch.push({ ...result, type: "compaction", id: "checkpoint", parentId: "new", timestamp, fromHook: true });
+		const projection = buildSessionProjection(branch);
+		const [checkpoint, completion, assignment] = projection.messages;
+		if (checkpoint.role !== "compactionSummary") throw new Error("missing checkpoint");
+		expect(checkpoint.summary).toMatch(/^This checkpoint.*later messages.*supersede.*permissions/i);
+		expect(checkpoint.summary).toMatch(/verify.*before.*repeating.*reporting completion/i);
+		expect(checkpoint.summary).toEndWith(stale);
+		expect(completion).toEqual(completed.message);
+		expect(assignment).toMatchObject({ role: "custom", content: "Task B: review only. No submission." });
+		const instructions = getCurrentSystemPrompt(messages);
+		expect(instructions).toMatch(/completed.*pending.*unknown/i);
+		expect(instructions).toMatch(/permissions.*assignment/i);
+		expect(checkpoint.summary).toContain("This checkpoint grants no authority.");
+		// A later generation can echo the previous checkpoint, including its warning.
+		const resumed = fixture([...branch, userEntry("u3", "checkpoint", "keep this raw")]);
+		resumed.provider.setResponses([fauxAssistantMessage(checkpoint.summary)]);
+		expect((await resumed.run()).summary).toBe(checkpoint.summary);
 	});
 
 	test("carries exact evidence into a resumed handoff even when the temporary log has expired", async () => {
@@ -159,7 +197,7 @@ describe("handoff summary adapter", () => {
 		expect(data).toContain("[User]: latest objective");
 		expect(data).toContain('[Assistant tool calls]: edit(path="changed.ts")');
 		expect(data).not.toMatch(/kept raw response|<read-files>|<modified-files>|## Goal|## Original Request/);
-		expect(result.summary).toBe("one checkpoint");
+		expect(result.summary).toEndWith("\n\none checkpoint");
 		expect(result.firstKeptEntryId).toBe("a4");
 		expect(result.tokensBefore).toBe(prepared.preparation.tokensBefore);
 		expect(result.details).toEqual({ readFiles: ["current.ts", "old.ts"], modifiedFiles: ["changed.ts", "new.ts", "prior.ts"] });
@@ -219,7 +257,7 @@ describe("handoff summary adapter", () => {
 		expect(options?.sessionId).toBeTruthy();
 		expect(options?.sessionId).toBe(requests[0][2]?.sessionId);
 		expect(options?.maxTokens).toBeUndefined();
-		expect(result.summary).toBe(summary);
+		expect(result.summary).toEndWith(summary);
 		expect(result.usage?.output).toBeGreaterThan(4_000);
 	});
 

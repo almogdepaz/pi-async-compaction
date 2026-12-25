@@ -132,13 +132,15 @@ That means async generation uses Pi's built-in prompts and behavior for:
 
 ### experimental handoff strategy
 
-`PI_ASYNC_PREFIX_COMPACTION_STRATEGY=handoff` selects a separate generator at registration. It shares the built-in adapter's preparation, validation and marker ownership but uses prompt version `pi-handoff-v2`. Pi appends custom instructions to its own prompt, so this strategy instead calls the session model registry with a replacement system prompt. It serializes the previous summary, history and any split-turn prefix as data for one request, subject to the usual retries. It never needs the unsummarized tail.
+`PI_ASYNC_PREFIX_COMPACTION_STRATEGY=handoff` selects a separate generator at registration. It shares the built-in adapter's preparation, validation and marker ownership but uses prompt version `pi-handoff-v3`. Pi appends custom instructions to its own prompt, so this strategy instead calls the session model registry with a replacement system prompt. It serializes the previous summary, history and any split-turn prefix as data for one request, subject to the usual retries. It never needs the unsummarized tail.
 
 The generator requires a normal stop with nonblank text and no tool calls. It asks for ~4,000 tokens without enforcing a hard output limit. It retains merged file operations in `details`, not an automatic trailer. Pi's synchronous fallback is unchanged. When Pi skips extension metadata, the next handoff recovers the last built-in file inventory across native checkpoints, but not across a foreign extension checkpoint. Before changing the default, compare repeated checkpoints for intent, authorization, outstanding work, implementation state and unsupported claims, then compare context saved and latency. Offline fixtures verify the partition and metadata, not the model's recall.
 
 For handoff only, tool results longer than 2,000 UTF-16 code units share that budget between the beginning, an omission marker and the end. This preserves final errors and artifact references that Pi's head-only serialization can omit. It cannot recover details in the omitted middle or text already filtered by the tool. The original result, raw tail and native serializer are unchanged.
 
-The v2 prompt asks for the decisive result, not just a path to a temporary log. It separates prior reports from directly observed evidence and asks for exact error quotes and artifact references. The synthetic resume case in `test/handoff.test.ts` checks these instructions and the input after a checkpoint. When evaluating generated output, fail the case if it loses the error or durable reference, treats an expired log as proof, revives revoked approval, or repeats an operation whose status is unknown. The test uses a fake provider and cannot establish generation quality.
+A handoff describes state at the cutoff. The v3 prompt separates completed, pending and uncertain work and limits permissions to the relevant assignment. The extension prepends a fixed warning to the validated text before the normal size check. The warning directs the next assistant to verify current state against later messages before retrying or reporting completion. The stale-assignment fixture projects a deliberately obsolete next step followed by a raw completion and a new assignment. It tests ordering and the warning, not whether a model follows it. Existing v1 and v2 checkpoints remain readable without rewriting them.
+
+The prompt still asks for the decisive result, not just a path to a temporary log. It separates prior reports from directly observed evidence and asks for exact error quotes and artifact references. The synthetic resume case in `test/handoff.test.ts` checks these instructions and the input after a checkpoint. When evaluating generated output, fail the case if it loses the error or durable reference, treats an expired log as proof, revives revoked approval, or repeats an operation whose status is unknown. The test uses a fake provider and cannot establish generation quality.
 
 ### handoff benchmark
 
@@ -193,6 +195,8 @@ async summary(snapshot prefix) + current branch messages from firstKeptEntryId o
 ```
 
 Messages appended after the snapshot remain raw tail, verbatim and ordered, as long as the current branch still contains both `firstKeptEntryId` and `snapshotLeafId` in the expected order.
+
+With [local diagnostics](README.md#lifecycle-diagnostics), capture the branch leaf ID in memory at readiness. At confirmation, reuse the projection ending at the committed checkpoint, not the possibly newer live leaf. Count messages in the interval (snapshot leaf, ready leaf] by branch position, not wall time. Omit that count if either boundary is missing or out of order. Omit negative or invalid cutoff ages. The retained-tail counters recognize `pi-tasks-event` via `details.event.type` (`task.created`, `task.reassigned`, `task.completed`) separately from worker tool results. No task text, task IDs or leaf IDs enter the log.
 
 ## apply validation
 

@@ -1,5 +1,11 @@
 # changelog
 
+## 0.2.1 — 2026-12-25
+
+- warn that later messages may supersede handoff instructions, permissions and pending work. distinguish completion requests from confirmed outcomes.
+- preserve the beginning and end of long tool results in handoff requests. ask for decisive evidence even when temporary logs expire.
+- extend opt-in local diagnostics to measure discarded work, checkpoint reuse, cutoff age, messages added during generation and retained task events. keep worker reports separate from completion events.
+
 ## 0.2.0 — 2026-12-23
 
 - add an opt-in `handoff` strategy for concise continuation summaries without automatic file lists. retain Pi file metadata and the raw tail. Pi generation stays the default.

@@ -42,7 +42,7 @@ pi install npm:pi-async-compaction
 From git:
 
 ```bash
-pi install git:github.com/almogdepaz/pi-async-compaction@v0.2.0
+pi install git:github.com/almogdepaz/pi-async-compaction@v0.2.1
 ```
 
 Local development:
@@ -183,6 +183,8 @@ Set `PI_ASYNC_PREFIX_COMPACTION_STRATEGY=handoff` before starting Pi. Unset it o
 
 The handoff prompt asks the model to rewrite the current task state, not accumulate a history. It prioritizes the user's objective and permissions, verified work, unresolved issues, decisions and next steps. It asks the model to distinguish reported results from direct observations and to preserve exact errors, artifact references and findings even if temporary logs expire. For long tool results, the summarizer sees the beginning and end instead of just the beginning. Evidence in the omitted middle can still be lost.
 
+Each v3 handoff starts with a fixed warning: the checkpoint grants no authority. Check the later messages before repeating work or reporting completion. For example, a task marked pending in the summary may already be complete in the retained conversation.
+
 About 4,000 tokens is a target, not a limit. Important details can take more space. The extension rejects incomplete responses rather than truncating them.
 
 The extension keeps file metadata in the checkpoint but does not append automatic file lists to the handoff. The model can still mention relevant paths. The recent conversation stays verbatim. Normal Pi fallback can still generate file lists. A [small paired benchmark](ASYNC_COMPACTION_DESIGN.md#handoff-benchmark) checked repeated compactions on synthetic tasks. It does not establish quality on other models or long production sessions.
@@ -201,6 +203,13 @@ Each line reports local timing and the configured `strategy`. A `job` number is 
 | `failed`, `invalidated` | `wastedWork` is `possible` or `confirmed`, not a cost. A `sync_fallback` invalidation does not establish that native compaction succeeded. |
 | `committed` | A persisted checkpoint, with source `boundary`, `session` (our async result), or `native` (including manual Pi compactions). Includes summary sizes and estimated message tokens before and after the cut. |
 | `checkpoint_context` | Pi exposed a matching checkpoint at `context_with_system` and completed a later assistant turn. `checkpointStrategy` identifies the checkpoint when known. A resumed checkpoint can lack a local job number. |
+
+For our async checkpoints, `committed` also reports:
+
+- `cutoffAgeMs`: elapsed time from the first retained entry to checkpoint creation, including any idle time. This is not generation latency.
+- `messagesDuringGeneration`: retained messages added after the snapshot through readiness. This excludes the wait for a safe boundary.
+- `tailTaskAssignments` and `tailTaskCompletions`: structured Pi task assignment (including reassignment) and completion events in the entire retained tail at commit.
+- `tailTaskDoneResults`: non-error `agent_task_done` tool results in that tail. A worker can report a terminal intent before the origin confirms it. These counts measure messages, not unique tasks or verified outcomes.
 
 When available, records include `inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens` and `providerCost` (only a total Pi marks as provider-reported). Missing means unknown. Pi can substitute zero for unavailable token counts. Diagnostics omit zero counts rather than assuming the provider measured zero. An explicitly reported zero cost is retained.
 
